@@ -7,7 +7,7 @@ import (
     "strings"
     "reflect"
     "github.com/aymerick/raymond"
-    "github.com/qida/go-docx-templates/graph"
+    "github.com/legion-zver/go-docx-templates/graph"
 )
 
 var (
@@ -45,38 +45,44 @@ func renderTemplateHeader(header *Header, v interface{}) error {
 }
 
 
-// Поиск элементов шаблона и спаивания текстовых элементов
-// Note: This merge text in one tag and leaves styles only from first element
-// Pseudo example: <red>Red<red><blue>Blue</blue> --> <red>RedBlue</red>
+// Word can split a placeholder across runs, for example around proofing marks.
+// Move only the placeholder into its starting run, preserving the surrounding styles.
 func findTemplatePatternsInParagraph(p *ParagraphItem) {
-    if p != nil {
-        // Перебор элементов параграфа и поиск начал {{ и конца }}
-        var startItem *RecordItem
-        for index := 0; index < len(p.Items); index++ {
-            i := p.Items[index]
-            if i.Type() == Record {
-                record := i.(*RecordItem)
-                if record != nil {
-                    if startItem != nil {
-                        startItem.Text += record.Text
-                        // Удаляем элемент
-                        p.Items = append(p.Items[:index], p.Items[index+1:]...)
-                        // Проверка на конец
-                        if strings.Index(startItem.Text, "}}") < 0 {
-                            index--
-                            continue
-                        }
-                        //fmt.Println("Merge records = ", startItem.Text)
-                    } else {
-                        if strings.Index(record.Text, "{{") >= 0 {
-                            startItem = record
-                            continue
-                        }
-                    }
-                }
-            }
-            startItem = nil
+    var runs []*RecordItem
+    for _, item := range p.Items {
+        if r, ok := item.(*RecordItem); ok && !r.Tab && !r.Break {
+            runs = append(runs, r)
+        } else {
+            joinSplitPlaceholders(runs)
+            runs = runs[:0]
         }
+    }
+    joinSplitPlaceholders(runs)
+}
+
+func joinSplitPlaceholders(runs []*RecordItem) {
+    if len(runs) < 2 {
+        return
+    }
+    var text strings.Builder
+    for _, r := range runs {
+        text.WriteString(r.Text)
+    }
+    line := text.String()
+    matches := rxTemplateItem.FindAllStringIndex(line, -1)
+    // Advance run boundaries inside a placeholder to its closing braces.
+    offset, start := 0, 0
+    for _, r := range runs {
+        offset += len(r.Text)
+        for len(matches) > 0 && matches[0][1] <= offset {
+            matches = matches[1:]
+        }
+        end := offset
+        if len(matches) > 0 && matches[0][0] < offset {
+            end = matches[0][1]
+        }
+        r.Text = line[start:end]
+        start = end
     }
 }
 
@@ -85,7 +91,7 @@ func renderDocItem(item DocItem, v interface{}) error {
     switch elem := item.(type) {
         // Параграф
         case *ParagraphItem: {
-            //findTemplatePatternsInParagraph(elem)
+            findTemplatePatternsInParagraph(elem)
             for _, i := range elem.Items {
                 if err := renderDocItem(i, v); err != nil {
                     return err
